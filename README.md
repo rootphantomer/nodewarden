@@ -80,6 +80,8 @@
 
 - To hide the Web Vault, add a text variable named `HIDE_WEB_VAULT` with the value `1` under **Workers settings → Variables and Secrets**. While enabled, server-hosted frontend pages and static assets return `404 Not Found`, while the login, sync, attachment, icon, notification, and other server endpoints used by Bitwarden clients remain available; an already installed or cached PWA can continue using its local frontend. Delete the variable (or change it to anything other than `1`) to restore the server-hosted Web Vault.
 
+- Cipher updates are checked against the client's `LastKnownRevisionDate`. The Web Vault keeps exact checking (a stale save shows the localized "item changed elsewhere" conflict), while other clients get a 5-minute grace window so a slightly stale local copy cannot make password saves fail with `The client copy of this cipher is out of date`. Override the window with the `CIPHER_STALE_REVISION_TOLERANCE_MS` text variable (milliseconds): `0` restores strict checking for every client, a negative value disables the pre-check entirely (concurrent writes are still guarded by a conditional update).
+
 - In this flow you hand code to Cloudflare to build and deploy. `wrangler.toml` or `wrangler.kv.toml` in the repo defines binding names; the Worker initializes the D1 schema on first request—no manual SQL upload.
 
 

@@ -23,7 +23,7 @@ import { cipherFieldMetadata } from '../cipher-fields';
 import { t } from '../i18n';
 
 type CipherLoginData = NonNullable<Cipher['login']>;
-const NODEWARDEN_WEB_REPAIR_HEADER = 'X-NodeWarden-Web';
+const NODEWARDEN_WEB_HEADER = 'X-NodeWarden-Web';
 
 export async function getFolders(authedFetch: AuthedFetch, cacheKey: string): Promise<Folder[]> {
   const body = await loadVaultCoreSyncSnapshot(authedFetch, cacheKey);
@@ -1062,7 +1062,7 @@ export async function repairCipherUriChecksums(
 
     const resp = await authedFetch(`/api/ciphers/${encodeURIComponent(cipher.id)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', [NODEWARDEN_WEB_REPAIR_HEADER]: '1' },
+      headers: { 'Content-Type': 'application/json', [NODEWARDEN_WEB_HEADER]: '1' },
       body: JSON.stringify(payload),
     });
     if (!resp.ok) throw new Error(await parseErrorMessage(resp, 'Repair URI checksum failed'));
@@ -1264,8 +1264,7 @@ export async function repairCipherKeyMismatches(
       session,
       cipher,
       draftFromDecryptedCipher(cipher),
-      { preserveRevisionDate: true },
-      { webRepair: true }
+      { preserveRevisionDate: true }
     );
     repaired += 1;
   }
@@ -1470,8 +1469,7 @@ export async function updateCipher(
   session: SessionState,
   cipher: Cipher,
   draft: VaultDraft,
-  extraPayload?: Record<string, unknown>,
-  options?: { webRepair?: boolean }
+  extraPayload?: Record<string, unknown>
 ): Promise<Cipher> {
   if (draft.id && draft.id !== cipher.id) {
     throw createApiError(t('txt_item_changed_elsewhere'), 400);
@@ -1485,7 +1483,10 @@ export async function updateCipher(
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
-      ...(options?.webRepair ? { [NODEWARDEN_WEB_REPAIR_HEADER]: '1' } : {}),
+      // The Web Vault always identifies itself: the server keeps exact revision
+      // conflict detection for it (localized "changed elsewhere" dialog) while
+      // third-party clients get a small grace window on stale revisions.
+      [NODEWARDEN_WEB_HEADER]: '1',
     },
     body: JSON.stringify(payload),
   });

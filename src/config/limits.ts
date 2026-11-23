@@ -107,6 +107,19 @@
     // 允许的最远删除日期（距当前天数）。
     maxDeletionDays: 31,
   },
+  cipher: {
+    // Grace window for LastKnownRevisionDate checks. An update is only rejected
+    // as stale when the stored revision is newer than the client's copy by more
+    // than this gap, which keeps third-party clients out of a permanent 400 loop
+    // caused by minor revision drift. Override per deployment with
+    // CIPHER_STALE_REVISION_TOLERANCE_MS (a negative value disables the pre-check;
+    // the conditional write inside updateCipherIfUnchanged still applies).
+    // LastKnownRevisionDate 检查的容差窗口：只有当服务端版本比客户端副本新出
+    // 超过该值时才算过期，避免第三方客户端因轻微版本漂移陷入永久 400。
+    // 可用环境变量 CIPHER_STALE_REVISION_TOLERANCE_MS 覆盖（负数表示关闭该预检查，
+    // updateCipherIfUnchanged 的条件写入仍然生效）。
+    staleRevisionToleranceMs: 5 * 60 * 1000,
+  },
   pagination: {
     // Default page size when client does not specify pageSize.
     // 客户端未传 pageSize 时的默认分页大小。

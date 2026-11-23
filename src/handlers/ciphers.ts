@@ -22,6 +22,7 @@ import {
   notifyUserVaultSync,
 } from '../durable/notifications-hub';
 import { jsonResponse, errorResponse } from '../utils/response';
+import { LIMITS } from '../config/limits';
 import { generateUUID } from '../utils/uuid';
 import { deleteAllAttachmentsForCipher, deleteAllAttachmentsForCiphers } from './attachments';
 import { parsePagination, encodeContinuationToken } from '../utils/pagination';
@@ -42,8 +43,10 @@ export interface CipherResponseOptions {
 }
 
 export function shouldPreserveRepairableCipherUris(request: Request): boolean {
-  return request.headers.get('X-NodeWarden-Web') === '1';
+  return isWebVaultRequest(request);
 }
+
+const DEFAULT_STALE_REVISION_TOLERANCE_MS = LIMITS.cipher.staleRevisionToleranceMs;
 
 function cipherResponseOptionsForRequest(request: Request): CipherResponseOptions {
   return {
@@ -174,12 +177,43 @@ function readCipherRevisionDate(source: any): string | null {
   return revision.present ? normalizeCipherTimestamp(revision.value) : null;
 }
 
-function isStaleCipherUpdate(existingUpdatedAt: string, clientRevisionDate: string | null): boolean {
-  if (!clientRevisionDate) return false;
+function isStaleCipherUpdate(
+  existingUpdatedAt: string,
+  clientRevisionDate: string | null,
+  toleranceMs: number = DEFAULT_STALE_REVISION_TOLERANCE_MS
+): boolean {
+  const drift = readCipherRevisionDrift(existingUpdatedAt, clientRevisionDate);
+  if (drift == null) return false;
+  // A negative tolerance disables the pre-check entirely. The conditional write in
+  // updateCipherIfUnchanged still prevents concurrent overwrites.
+  if (toleranceMs < 0) return false;
+  return drift > toleranceMs;
+}
+
+/** Milliseconds by which the stored revision is newer than the client's copy. */
+function readCipherRevisionDrift(existingUpdatedAt: string, clientRevisionDate: string | null): number | null {
+  if (!clientRevisionDate) return null;
   const existingTs = Date.parse(existingUpdatedAt);
   const clientTs = Date.parse(clientRevisionDate);
-  if (Number.isNaN(existingTs) || Number.isNaN(clientTs)) return false;
-  return existingTs > clientTs;
+  if (Number.isNaN(existingTs) || Number.isNaN(clientTs)) return null;
+  return existingTs - clientTs;
+}
+
+// Third-party clients occasionally send a LastKnownRevisionDate that lags the stored
+// revision (stale local cache, missed push notification, a save prompt opened before
+// the last sync). Rejecting those outright traps the client in a permanent 400 loop,
+// so only a gap beyond the tolerance window counts as a real conflict. The Web Vault
+// keeps exact detection because it turns that 400 into a localized conflict dialog.
+// Operators can tune or disable the window with CIPHER_STALE_REVISION_TOLERANCE_MS.
+function resolveStaleRevisionToleranceMs(env: Env): number {
+  const raw = env.CIPHER_STALE_REVISION_TOLERANCE_MS;
+  if (raw == null || String(raw).trim() === '') return DEFAULT_STALE_REVISION_TOLERANCE_MS;
+  const parsed = Number(String(raw).trim());
+  return Number.isFinite(parsed) ? parsed : DEFAULT_STALE_REVISION_TOLERANCE_MS;
+}
+
+function isWebVaultRequest(request: Request): boolean {
+  return request.headers.get('X-NodeWarden-Web') === '1';
 }
 
 function syncCipherComputedAliases(cipher: Cipher): Cipher {
@@ -1193,8 +1227,32 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
     return errorResponse('Cipher key encryption is not supported by this server. Resync the client and try again.', 400);
   }
 
-  if (isStaleCipherUpdate(existingCipher.updatedAt, incomingRevisionDate)) {
+  // The Web Vault keeps exact conflict detection: it maps this 400 to a localized
+  // "changed elsewhere" message and keeps the draft. Every other client (official
+  // browser extension, mobile, desktop, CLI) tolerates a stale LastKnownRevisionDate
+  // inside the configured window so a lagging local copy cannot wedge saves forever.
+  const staleToleranceMs = isWebVaultRequest(request) ? 0 : resolveStaleRevisionToleranceMs(env);
+  if (isStaleCipherUpdate(existingCipher.updatedAt, incomingRevisionDate, staleToleranceMs)) {
+    console.warn('[cipher] rejected stale update', JSON.stringify({
+      cipherId: id,
+      storedRevisionDate: existingCipher.updatedAt,
+      clientRevisionDate: incomingRevisionDate,
+      driftMs: readCipherRevisionDrift(existingCipher.updatedAt, incomingRevisionDate),
+      toleranceMs: staleToleranceMs,
+    }));
     return errorResponse('The client copy of this cipher is out of date. Resync the client and try again.', 400);
+  }
+  const acceptedDriftMs = readCipherRevisionDrift(existingCipher.updatedAt, incomingRevisionDate);
+  if (acceptedDriftMs != null && acceptedDriftMs > 60 * 1000) {
+    // Large tolerated drift means the client copy is genuinely old; log it so the
+    // notification/sync path can be investigated instead of failing the save.
+    console.warn('[cipher] accepted stale update within tolerance', JSON.stringify({
+      cipherId: id,
+      storedRevisionDate: existingCipher.updatedAt,
+      clientRevisionDate: incomingRevisionDate,
+      driftMs: acceptedDriftMs,
+      toleranceMs: staleToleranceMs,
+    }));
   }
 
   const nextType = Number(cipherData.type) || existingCipher.type;

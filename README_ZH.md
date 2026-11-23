@@ -80,6 +80,8 @@
 
 - 如需隐藏 Web Vault，在 Workers 的“设置 → 变量和机密”中添加文本变量 `HIDE_WEB_VAULT`，值设为 `1`。启用后，服务器上的前端页面和静态资源统一返回 `404 Not Found`，Bitwarden 客户端所需的登录、同步、附件、图标、通知等服务端接口仍可使用；已经安装或缓存的 PWA 可以继续使用本地前端。删除该变量（或将值改为非 `1`）即可恢复服务器上的 Web Vault。
 
+- 更新条目时会校验客户端提交的 `LastKnownRevisionDate`。Web Vault 保持精确校验（版本过期时弹出本地化的“条目已在别处修改”冲突提示），其他客户端默认有 5 分钟容差，避免本地副本轻微落后就导致保存持续报 `The client copy of this cipher is out of date`。可用文本变量 `CIPHER_STALE_REVISION_TOLERANCE_MS` 覆盖该窗口（毫秒）：`0` 表示所有客户端都严格校验，负数表示关闭该预检查（并发写入仍由条件更新语句保护）。
+
 - 这套流程里，用户实际做的是把代码交给 Cloudflare 构建并部署。代码里的 `wrangler.toml` 或 `wrangler.kv.toml` 决定绑定名，Worker 第一次处理请求时会自动初始化 D1 schema，不需要用户上传 SQL。
 
 

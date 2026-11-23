@@ -146,10 +146,12 @@ test('invalid bulk requests are rejected without changing vault items', async (c
   assert.equal((await f.storage.getCipherForUser(id, owner))?.deletedAt, null);
 });
 
-test('stale updates less than a second apart cannot bypass checks with attachment metadata', async (ctx) => {
+test('stale updates beyond the tolerance window cannot bypass checks with attachment metadata', async (ctx) => {
   const f = await fixture(ctx);
   await f.storage.saveAttachment(f.attachment);
-  await f.storage.saveCipher({ ...f.base, updatedAt: '2026-10-04T00:00:00.001Z' });
+  // One hour newer than the client's copy: beyond the default grace window, so
+  // this is a real conflict and must not touch stored data or attachments.
+  await f.storage.saveCipher({ ...f.base, updatedAt: '2026-10-04T01:00:00.000Z' });
   const response = await f.route(`/api/ciphers/${id}`, 'PUT', {
     name: await encrypt('Stale title'), lastKnownRevisionDate: revision,
     attachments2: { [attachmentId]: { fileName: await encrypt('Stale file') } },
@@ -158,6 +160,32 @@ test('stale updates less than a second apart cannot bypass checks with attachmen
   assert.equal((await f.storage.getCipherForUser(id, owner))?.name, f.base.name);
   assert.equal((await f.storage.getAttachment(attachmentId))?.fileName, f.attachment.fileName);
   assert.equal(f.notifications.length, 0);
+});
+
+test('minor revision drift inside the tolerance window still saves', async (ctx) => {
+  const f = await fixture(ctx);
+  // Browser-extension style drift: the stored revision is a few milliseconds
+  // newer than the copy the client last saw. This used to fail with 400 forever.
+  await f.storage.saveCipher({ ...f.base, updatedAt: '2026-10-04T00:00:00.001Z' });
+  const encryptedName = await encrypt('Extension title');
+  const response = await f.route(`/api/ciphers/${id}`, 'PUT', {
+    name: encryptedName, lastKnownRevisionDate: revision,
+  });
+  assert.equal(response.status, 200);
+  const saved = await f.storage.getCipherForUser(id, owner);
+  assert.equal(saved?.name, encryptedName);
+  assert.ok(Date.parse(String(saved?.updatedAt)) > Date.parse('2026-10-04T00:00:00.001Z'));
+  assert.equal((await response.json() as any).revisionDate, saved?.updatedAt);
+});
+
+test('web vault keeps exact conflict detection for sub-tolerance drift', async (ctx) => {
+  const f = await fixture(ctx);
+  await f.storage.saveCipher({ ...f.base, updatedAt: '2026-10-04T00:00:00.001Z' });
+  const response = await f.route(`/api/ciphers/${id}`, 'PUT', {
+    name: await encrypt('Web title'), lastKnownRevisionDate: revision,
+  }, { 'X-NodeWarden-Web': '1' });
+  assert.equal(response.status, 400);
+  assert.equal((await f.storage.getCipherForUser(id, owner))?.updatedAt, '2026-10-04T00:00:00.001Z');
 });
 
 test('a write conflict detected after reading leaves attachment metadata untouched', async (ctx) => {
@@ -176,11 +204,12 @@ test('a write conflict detected after reading leaves attachment metadata untouch
   assert.equal(f.notifications.length, 0);
 });
 
-test('concurrent saves from the same revision accept only one, even in the same millisecond', async (ctx) => {
+test('concurrent saves from the same revision accept only one for the web vault', async (ctx) => {
   const f = await fixture(ctx);
   ctx.mock.method(Date, 'now', () => Date.parse(revision));
+  const web = { 'X-NodeWarden-Web': '1' };
   const response = await Promise.all(['First title', 'Second title'].map(async (title) =>
-    f.route(`/api/ciphers/${id}`, 'PUT', { name: await encrypt(title), lastKnownRevisionDate: revision })
+    f.route(`/api/ciphers/${id}`, 'PUT', { name: await encrypt(title), lastKnownRevisionDate: revision }, web)
   ));
   assert.deepEqual(response.map((r) => r.status).sort(), [200, 400]);
   assert.equal((await f.storage.getCipherForUser(id, owner))?.updatedAt, '2026-10-04T00:00:00.001Z');
@@ -273,7 +302,7 @@ test('Web sends the revision captured at edit start and exposes a localized conf
   let submitted: any;
   await assert.rejects(updateCipher((path, init) => {
     submitted = JSON.parse(init!.body as string);
-    return f.route(path, init!.method!, submitted);
+    return f.route(path, init!.method!, submitted, init!.headers as Record<string, string>);
   }, session, synced, draft), (error: any) => {
     assert.equal(error.status, 400);
     assert.equal(error.message, translate('txt_item_changed_elsewhere'));
