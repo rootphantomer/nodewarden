@@ -1,6 +1,6 @@
 {
   "name": "nodewarden",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "description": "Minimal Bitwarden-compatible server running on Cloudflare Workers",
   "author": "shuaiplus",
   "license": "LGPL-3.0",
@@ -59,10 +59,13 @@
     "undici": "8.12.2",
     "@babel/core": ">=7.29.6",
     "esbuild": ">=0.28.1",
-    "ws": "8.21.0",
+    "ws": "8.23.0",
     "sharp": "0.35.5",
     "browserslist": "4.28.7",
-    "baseline-browser-mapping": "2.11.0"
+    "baseline-browser-mapping": "2.11.0",
+    "css-select@5.2.2": {
+      "css-what": "8.1.0"
+    }
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261001.1",

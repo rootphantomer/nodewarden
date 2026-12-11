@@ -179,7 +179,7 @@ function readCipherRevisionDate(source: any): string | null {
 
 function isStaleCipherUpdate(
   existingUpdatedAt: string,
-  clientRevisionDate: string | null,
+  clientRevisionDate: unknown,
   toleranceMs: number = DEFAULT_STALE_REVISION_TOLERANCE_MS
 ): boolean {
   const drift = readCipherRevisionDrift(existingUpdatedAt, clientRevisionDate);
@@ -191,11 +191,16 @@ function isStaleCipherUpdate(
 }
 
 /** Milliseconds by which the stored revision is newer than the client's copy. */
-function readCipherRevisionDrift(existingUpdatedAt: string, clientRevisionDate: string | null): number | null {
-  if (!clientRevisionDate) return null;
+function readCipherRevisionDrift(existingUpdatedAt: string, clientRevisionDate: unknown): number | null {
+  const normalizedRevisionDate = normalizeCipherTimestamp(clientRevisionDate);
+  if (!normalizedRevisionDate) return null;
   const existingTs = Date.parse(existingUpdatedAt);
-  const clientTs = Date.parse(clientRevisionDate);
+  const clientTs = Date.parse(normalizedRevisionDate);
   if (Number.isNaN(existingTs) || Number.isNaN(clientTs)) return null;
+  // The Bitwarden SDK sends whole seconds. An explicit fractional part, including .000, keeps its precision.
+  const wholeSeconds = typeof clientRevisionDate === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/i.test(clientRevisionDate);
+  if (wholeSeconds) return Math.floor(existingTs / 1000) * 1000 - clientTs;
   return existingTs - clientTs;
 }
 
@@ -343,6 +348,7 @@ const PASSPORT_ENCRYPTED_KEYS = [
 function normalizeCipherForStorage(cipher: Cipher): Cipher {
   Object.assign(cipher, canonicalizeCipherNestedAliases(cipher));
   cipher.login = normalizeCipherLoginForStorage(cipher.login);
+  delete cipher.Login;
   cipher.sshKey = normalizeCipherSshKeyForCompatibility(cipher.sshKey);
   cipher.folderId = normalizeOptionalId(cipher.folderId);
   const hasArchivedAt = Object.prototype.hasOwnProperty.call(cipher as object, 'archivedAt');
@@ -419,6 +425,12 @@ const CIPHER_SSH_KEY_KEYS = ['privateKey', 'publicKey', 'keyFingerprint', 'finge
 const CIPHER_FIELD_KEYS = ['name', 'value', 'type', 'linkedId'] as const;
 const CIPHER_PASSWORD_HISTORY_KEYS = ['password', 'lastUsedDate'] as const;
 
+const FIDO2_REQUIRED_ENCRYPTED_KEYS = [
+  'credentialId', 'keyType', 'keyAlgorithm', 'keyCurve', 'keyValue', 'rpId', 'counter', 'discoverable',
+] as const;
+const FIDO2_OPTIONAL_ENCRYPTED_KEYS = ['userHandle', 'userName', 'rpName', 'userDisplayName'] as const;
+const FIDO2_ENCRYPTED_KEYS = [...FIDO2_REQUIRED_ENCRYPTED_KEYS, ...FIDO2_OPTIONAL_ENCRYPTED_KEYS];
+
 function canonicalizeKnownKeys(source: any, knownKeys: readonly string[]): any {
   if (!source || typeof source !== 'object' || Array.isArray(source)) return source ?? null;
   const canonicalByLowerCase = new Map(knownKeys.map((key) => [key.toLowerCase(), key]));
@@ -473,10 +485,19 @@ function canonicalizeCipherNestedAliases(cipher: any): any {
 export function normalizeCipherLoginForStorage(login: any): any {
   const canonical = canonicalizeCipherLoginKeys(login);
   if (!canonical || typeof canonical !== 'object') return canonical ?? null;
-  return {
+  const normalized = {
     ...canonical,
     fido2Credentials: Array.isArray(canonical.fido2Credentials) ? canonical.fido2Credentials : null,
   };
+  if (Array.isArray(normalized.fido2Credentials)) {
+    for (const credential of normalized.fido2Credentials) {
+      if (!credential || typeof credential !== 'object') continue;
+      for (const key of FIDO2_OPTIONAL_ENCRYPTED_KEYS) {
+        if (typeof credential[key] === 'string' && credential[key].trim() === '') credential[key] = null;
+      }
+    }
+  }
+  return normalized;
 }
 
 export function normalizeCipherLoginForCompatibility(
@@ -571,10 +592,9 @@ export function validateCipherEncryptedFieldsForCompatibility(cipher: Cipher): s
 
     // Validate FIDO2 credentials — all encrypted-string fields, both required and optional, must be valid.
     if (Array.isArray(login.fido2Credentials)) {
-      const fido2EncryptedKeys = ['credentialId', 'keyType', 'keyAlgorithm', 'keyCurve', 'keyValue', 'rpId', 'counter', 'discoverable', 'userHandle', 'userName', 'rpName', 'userDisplayName'];
       for (const cred of login.fido2Credentials) {
         if (!cred || typeof cred !== 'object') continue;
-        for (const key of fido2EncryptedKeys) {
+        for (const key of FIDO2_ENCRYPTED_KEYS) {
           if (cred[key] != null && !isValidEncString(cred[key])) return `FIDO2 credential ${key} must be an encrypted string.`;
         }
       }
@@ -617,24 +637,13 @@ export function validateCipherEncryptedFieldsForCompatibility(cipher: Cipher): s
 
 function normalizeFido2CredentialsForCompatibility(credentials: any): any[] | null {
   if (!Array.isArray(credentials) || credentials.length === 0) return null;
-  const requiredEncryptedKeys = [
-    'credentialId',
-    'keyType',
-    'keyAlgorithm',
-    'keyCurve',
-    'keyValue',
-    'rpId',
-    'counter',
-    'discoverable',
-  ];
-  const optionalEncryptedKeys = ['userHandle', 'userName', 'rpName', 'userDisplayName'];
   const out: any[] = [];
 
   for (const credential of credentials) {
     if (!credential || typeof credential !== 'object') continue;
     const next: Record<string, any> = { ...credential };
     let valid = true;
-    for (const key of requiredEncryptedKeys) {
+    for (const key of FIDO2_REQUIRED_ENCRYPTED_KEYS) {
       if (!isValidEncString(next[key])) {
         valid = false;
         break;
@@ -642,7 +651,7 @@ function normalizeFido2CredentialsForCompatibility(credentials: any): any[] | nu
       next[key] = String(next[key]).trim();
     }
     if (!valid) continue;
-    for (const key of optionalEncryptedKeys) {
+    for (const key of FIDO2_OPTIONAL_ENCRYPTED_KEYS) {
       if (Object.prototype.hasOwnProperty.call(next, key)) {
         next[key] = optionalEncString(next[key]);
       }
@@ -944,11 +953,11 @@ export function cipherToResponse(
   options: CipherResponseOptions = {}
 ): CipherResponse {
   // Strip internal-only fields that must not appear in the API response
-  const { userId, createdAt, updatedAt, archivedAt, deletedAt, ...rawPassthrough } = cipher;
+  const { userId, createdAt, updatedAt, archivedAt, deletedAt, Login: _loginAlias, ...rawPassthrough } = cipher;
   const passthrough = canonicalizeCipherNestedAliases(rawPassthrough);
   const responseCipherKey = optionalEncString(cipher.key);
   const normalizedLogin = normalizeCipherLoginForCompatibility(
-    (passthrough as any).login ?? null,
+    readCipherProp(cipher, ['login', 'Login']).value,
     !!responseCipherKey,
     !!options.preserveRepairableUris
   );
@@ -1207,7 +1216,6 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
   // Handle nested cipher object
   // Android client sends PascalCase "Cipher" for organization ciphers
   const cipherData = body.Cipher || body.cipher || body;
-  const incomingFolderId = readCipherProp<string | null>(cipherData, ['folderId', 'FolderId']);
   const incomingKey = readCipherProp<string | null>(cipherData, ['key', 'Key']);
   const incomingLogin = readCipherProp<CipherLogin | null>(cipherData, ['login', 'Login']);
   const incomingCard = readCipherProp<CipherCard | null>(cipherData, ['card', 'Card']);
@@ -1218,7 +1226,7 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
   const incomingDriversLicense = readCipherProp<CipherDriversLicense | null>(cipherData, ['driversLicense', 'DriversLicense']);
   const incomingPassport = readCipherProp<CipherPassport | null>(cipherData, ['passport', 'Passport']);
   const incomingPasswordHistory = readCipherProp<PasswordHistory[] | null>(cipherData, ['passwordHistory', 'PasswordHistory']);
-  const incomingRevisionDate = readCipherRevisionDate(cipherData);
+  const incomingRevisionDate = readCipherProp(cipherData, ['lastKnownRevisionDate', 'LastKnownRevisionDate']).value;
   const preserveRevisionDate =
     shouldPreserveRepairableCipherUris(request)
     && (body.preserveRevisionDate === true || cipherData.preserveRevisionDate === true);
@@ -1280,9 +1288,6 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
     archivedAt: readCipherArchivedAt(cipherData, existingCipher.archivedAt ?? null),
     deletedAt: existingCipher.deletedAt,
   };
-  if (incomingFolderId.present) {
-    cipher.folderId = normalizeOptionalId(incomingFolderId.value);
-  }
   if (incomingKey.present) {
     const normalizedIncomingKey = normalizeCipherKeyForStorage(incomingKey.value);
     cipher.key = normalizedIncomingKey || normalizeCipherKeyForStorage(existingCipher.key);
@@ -1303,6 +1308,7 @@ export async function handleUpdateCipher(request: Request, env: Env, userId: str
 
   // Nullable fields use replacement semantics on this full-update endpoint.
   // Some clients omit cleared values, so merge fallback must not resurrect them.
+  cipher.folderId = normalizeOptionalId(readNullableFullUpdateField<string>(cipherData, ['folderId', 'FolderId']));
   cipher.notes = readNullableFullUpdateField<string>(cipherData, ['notes', 'Notes']);
   cipher.fields = readNullableFullUpdateField<Cipher['fields']>(cipherData, ['fields', 'Fields']);
   normalizeCipherForStorage(cipher);
