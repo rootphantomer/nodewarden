@@ -7,12 +7,14 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  security-events: write
-  packages: read
 
 jobs:
   analyze:
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+      packages: read
     name: CodeQL Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
 

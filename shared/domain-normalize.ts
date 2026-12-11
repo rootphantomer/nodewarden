@@ -114,10 +114,14 @@ function extractHost(input: string): string {
     if (colonIndex > -1 && raw.indexOf(':') === colonIndex) raw = raw.slice(0, colonIndex);
   }
 
-  return raw
-    .replace(/^\*+\./, '')
-    .replace(/^\.+/, '')
-    .replace(/\.+$/, '');
+  let start = 0;
+  let stars = 0;
+  while (start + stars < raw.length && raw[start + stars] === '*') stars++;
+  if (stars > 0 && start + stars < raw.length && raw[start + stars] === '.') start += stars + 1;
+  while (start < raw.length && raw[start] === '.') start++;
+  let end = raw.length;
+  while (end > start && raw[end - 1] === '.') end--;
+  return raw.slice(start, end);
 }
 
 function isValidHost(host: string): boolean {

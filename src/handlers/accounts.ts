@@ -257,6 +257,7 @@ function readNestedString(source: unknown, path: string[]): string {
   let current = source;
   for (const key of path) {
     if (!current || typeof current !== 'object') return '';
+    if (!Object.prototype.hasOwnProperty.call(current, key)) return '';
     current = (current as Record<string, unknown>)[key];
   }
   return typeof current === 'string' ? current : '';
@@ -266,6 +267,7 @@ function readNestedNumber(source: unknown, path: string[]): number | undefined {
   let current = source;
   for (const key of path) {
     if (!current || typeof current !== 'object') return undefined;
+    if (!Object.prototype.hasOwnProperty.call(current, key)) return undefined;
     current = (current as Record<string, unknown>)[key];
   }
   return typeof current === 'number' ? current : undefined;
@@ -612,7 +614,6 @@ export async function handleUpdateProfile(request: Request, env: Env, userId: st
 // the user's preference.
 export async function handleSetVerifyDevices(request: Request, env: Env, userId: string): Promise<Response> {
   const storage = new StorageService(env.DB);
-  const auth = new AuthService(env);
   const user = await storage.getUserById(userId);
   if (!user) return errorResponse('User not found', 404);
 
@@ -1319,7 +1320,6 @@ export async function handleBootstrapTwoFactorYubiKeyConfig(request: Request, en
         initialized?.credentials ? 403 : 400
       );
     }
-    credentials = initialized.credentials;
   }
 
   await writeAuditEvent(storage, {
