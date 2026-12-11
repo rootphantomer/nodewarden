@@ -554,7 +554,6 @@ async function runConfiguredBackupInDurableObject(
     trigger: 'manual' | 'scheduled';
   }
 ): Promise<DurableBackupRunResponse | null> {
-  const id = env.BACKUP_TRANSFER_RUNNER.idFromName('configured-backup-runner');
   const response = await internalTransferFetch(env, 'configured-backup-runner', '/internal/run-configured-backup', {
     method: 'POST',
     headers: {
@@ -583,7 +582,6 @@ async function runConfiguredBackupInDurableObject(
 }
 
 async function runScheduledBackupsInDurableObject(env: Env): Promise<void> {
-  const id = env.BACKUP_TRANSFER_RUNNER.idFromName('configured-backup-runner');
   const response = await internalTransferFetch(env, 'configured-backup-runner', '/internal/run-scheduled-backups', {
     method: 'POST',
   });
@@ -607,7 +605,6 @@ async function downloadRemoteAttachmentViaDurableObject(
   destination: BackupDestinationRecord,
   blobName: string
 ): Promise<Uint8Array | null> {
-  const id = env.BACKUP_TRANSFER_RUNNER.idFromName('remote-attachment-restore');
   const response = await internalTransferFetch(env, 'remote-attachment-restore', '/internal/download-remote-attachment', {
     method: 'POST',
     headers: {
@@ -636,7 +633,6 @@ async function downloadRemoteAttachmentBatchViaDurableObject(
   const result = new Map<string, Uint8Array>();
   if (!names.length) return result;
 
-  const id = env.BACKUP_TRANSFER_RUNNER.idFromName('remote-attachment-restore');
   const response = await internalTransferFetch(env, 'remote-attachment-restore', '/internal/download-remote-attachment-batch', {
     method: 'POST',
     headers: {
@@ -802,7 +798,6 @@ async function restoreRemoteBackupInDurableObject(
     targetDeviceIdentifier?: string | null;
   }
 ): Promise<BackupImportExecutionResult['result'] | null> {
-  const id = env.BACKUP_TRANSFER_RUNNER.idFromName('configured-backup-runner');
   const response = await internalTransferFetch(env, 'configured-backup-runner', '/internal/restore-remote-backup', {
     method: 'POST',
     headers: {
